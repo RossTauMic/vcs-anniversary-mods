@@ -2,6 +2,8 @@
 
 Plugins and tools for **GTA Vice City Stories – 20th Anniversary Edition** (the fan-made 64-bit PC port, `gta_vcs.exe`), built on top of [gtavcs20-plugin-loader](https://github.com/0xcds4r/gtavcs20-plugin-loader).
 
+DISCLAIMER : I am not a developer, just an enthusiast of the GTA universe...so I use AI to help me create these mods. My apologies to anyone who is anti-AI.
+
 *Version française plus bas.*
 
 | Plugin | What it does |
