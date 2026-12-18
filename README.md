@@ -57,7 +57,7 @@ Visual Studio 2022 (x64 C compiler): run `build_msvc.bat`; DLLs go to `build\`.
 
 ## Notes
 
-- Every patch is found with byte signatures and is logged; if a signature is not found (other game version), the feature disables itself instead of patching the wrong place.
+- Supported game builds: the original release build and **fast_fix2** (the debug build, also supported by SkyGfx). On fast_fix2 the plugins use fixed addresses and check the bytes they patch first; on the release build every patch is found with byte signatures. On another build a feature disables itself (see its `.log`) instead of patching the wrong place.
 - `limits`: saves made with more vehicles/peds than the original limits may not load once the plugin is removed.
 - Known port quirk (not caused by these mods): the save/load menu may look broken; clicking around the middle of the screen still works.
 
@@ -80,3 +80,5 @@ Plugins et outils pour **GTA Vice City Stories – 20th Anniversary Edition** (p
 - **events** : événements aléatoires dans la rue.
 
 Installation : installe le plugin loader, copie les DLL de `bin\` dans `<jeu>\plugins\`, et pour **lodlights** lance `python tools\make_lodlights.py` depuis le dossier du jeu. Chaque plugin crée son fichier `.cfg` commenté au premier lancement. Fais une sauvegarde du dossier du jeu avant d'installer.
+
+Versions du jeu prises en charge : la version release d'origine et **fast_fix2** (celle que demande SkyGfx). Sur une autre version, chaque fonction se désactive d'elle-même (voir son fichier `.log`) au lieu de patcher au mauvais endroit.

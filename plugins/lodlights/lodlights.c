@@ -502,6 +502,71 @@ static uintptr_t call_target(uintptr_t at)
     return at + 5 + *(int32_t *)(at + 1);
 }
 
+static int hook_render_call(uintptr_t base, uintptr_t site)
+{
+    if (*(uint8_t *)site != 0xE8) return 0;
+    uint8_t *stub = (uint8_t *)vcs_alloc_near(site, base, 0x1000);
+    if (!stub) return 0;
+    uintptr_t fn = (uintptr_t)&render_hook;
+    stub[0] = 0xFF; stub[1] = 0x25; *(uint32_t *)(stub + 2) = 0; memcpy(stub + 6, &fn, 8);
+    int32_t rel = (int32_t)((intptr_t)stub - (intptr_t)(site + 5));
+    return vcs_write_bytes(site + 1, &rel, 4);
+}
+
+/* fast_fix2 (MSVC debug build, hash 0x4c051b2262126954): fixed RVAs found by hand */
+static int init_fast_fix2(uintptr_t base)
+{
+    g_corona_render = (VoidFn)(base + 0x7c5160);
+    g_calc_screen = (CalcScreenFn)(base + 0x848770);
+    g_render_xlu = (RenderXLUFn)(base + 0x84bd20);
+    g_set_rs = (SetRSFn)(base + 0x6cb680);
+    g_corona_tex = (void **)(base + 0x1da6b10);
+    g_hours = (volatile uint8_t *)(base + 0x19a7c7c);
+    g_minutes = (volatile uint8_t *)(base + 0x19a7c7d);
+    g_wind = (volatile float *)(base + 0x2546e90);
+    g_all_green = (volatile uint8_t *)(base + 0x19a5b86);
+    g_time_ms = (volatile uint32_t *)(base + 0x1a9f320);
+    g_cam_pos = (volatile float *)(base + 0x19a5fb0);
+    /* the two (mutually exclusive) RenderEffects paths both call CCoronas::Render */
+    uintptr_t sites[2] = { base + 0x69d21a, base + 0x69d33e };
+    for (int i = 0; i < 2; i++) {
+        if (*(uint8_t *)sites[i] != 0xE8) { vcs_plugin_log(g_files.log_path, "ERROR: fast_fix2 render call layout differs"); return 0; }
+    }
+    /* sanity: CCoronas::Render, CalcScreenCoors and RenderOneXLUSprite start like debug functions */
+    if (*(uint8_t *)g_corona_render != 0x40 && *(uint8_t *)g_corona_render != 0x48 && *(uint8_t *)g_corona_render != 0x55) {
+        vcs_plugin_log(g_files.log_path, "ERROR: fast_fix2 CCoronas::Render differs"); return 0;
+    }
+    if (!load_lights()) return 0;
+    if (g_pools) {
+        g_im3d_transform = (Im3DTransformFn)(base + 0x6ca150);
+        g_im3d_render_idx = (Im3DRenderIdxFn)(base + 0x6ca010);
+        g_im3d_end = (Im3DEndFn)(base + 0x6c9fd0);
+        g_shad_tex = (void **)(base + 0x2509998);
+        for (int q = 0; q < POOL_BATCH; q++) {
+            uint16_t b4 = (uint16_t)(q * 4); uint16_t *ix = &g_pi[q * 6];
+            ix[0] = b4; ix[1] = b4 + 1; ix[2] = b4 + 2; ix[3] = b4; ix[4] = b4 + 2; ix[5] = b4 + 3;
+        }
+    }
+    vcs_plugin_log(g_files.log_path, "pools %s", g_pools ? "OK" : "disabled");
+    if (g_dtraffic) { g_paths = (uint8_t *)(base + 0x17ae6b0); g_rng = GetTickCount() | 1; }
+    vcs_plugin_log(g_files.log_path, "distant traffic %s (%d cars)", g_dtraffic ? "OK" : "disabled", g_dtraffic_n);
+    if (g_searchlights) {
+        g_im3d_transform = (Im3DTransformFn)(base + 0x6ca150);
+        g_im3d_render_idx = (Im3DRenderIdxFn)(base + 0x6ca010);
+        g_im3d_end = (Im3DEndFn)(base + 0x6c9fd0);
+        g_car_pool = (uint8_t ***)(base + 0x19b9360);
+        g_find_player_ped = (FindPlayerPedFn)(base + 0x641670);
+        for (int q = 0; q < CONE_SEG; q++) { g_ci[q * 3] = 0; g_ci[q * 3 + 1] = (uint16_t)(1 + q); g_ci[q * 3 + 2] = (uint16_t)(2 + q); }
+    }
+    vcs_plugin_log(g_files.log_path, "searchlights %s", g_searchlights ? "OK" : "disabled");
+    int ok = 0;
+    for (int i = 0; i < 2; i++) ok += hook_render_call(base, sites[i]);
+    if (ok != 2) { vcs_plugin_log(g_files.log_path, "ERROR: hook failed (%d/2)", ok); return ok > 0; }
+    vcs_plugin_log(g_files.log_path, "lodlights OK (fast_fix2): %d lights (traffic=%d) | max_dist=%.0f fade x%.2f size=%.2f",
+                   g_count, g_traffic, g_max_dist, g_fade, g_size_mult);
+    return 1;
+}
+
 __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
 {
     if (!ctx || ctx->api_version < 3) return 0;
@@ -546,6 +611,8 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
     g_dtraffic_n = vcs_cfg_get_int(g_files.cfg_path, "LodLights", "distant_cars", 600, 50, MAX_DCARS);
     g_pool_dist = vcs_cfg_get_float(g_files.cfg_path, "LodLights", "pool_dist", 600.0f, 100.0f, 2000.0f);
     g_pool_bright = vcs_cfg_get_float(g_files.cfg_path, "LodLights", "pool_brightness", 0.6f, 0.1f, 4.0f);
+
+    if (ctx->binary_hash == 0x4c051b2262126954ULL) return init_fast_fix2(base);
 
     uintptr_t hit, render, cortex, clock;
     if (!vcs_find_pattern_image(base, SIG_RENDER, &hit)) { vcs_plugin_log(g_files.log_path, "ERROR: CCoronas::Render not found"); return 0; }

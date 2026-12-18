@@ -399,15 +399,24 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
     g_rng ^= GetTickCount() * 2654435761u;
 
     uintptr_t hit = 0;
-    if (!vcs_find_pattern_image(g_base, SIG_FIND_PLAYER_PED, &hit)) {
+    if (ctx->binary_hash == 0x4c051b2262126954ULL) {
+        /* fast_fix2 (debug build): fixed RVAs */
+        g_find_player_ped = (GetPedFn)(g_base + 0x641670);
+        g_mission_flag_offset = (volatile int32_t *)(g_base + 0x192519c);
+        if (memcmp((void *)g_find_player_ped, "\x40\x55\x57", 3)) {
+            vcs_plugin_log(g_files.log_path, "ERROR: fast_fix2 FindPlayerPed layout differs");
+            return 0;
+        }
+    } else if (!vcs_find_pattern_image(g_base, SIG_FIND_PLAYER_PED, &hit)) {
         vcs_plugin_log(g_files.log_path, "ERROR: FindPlayerPed not found");
         return 0;
+    } else {
+        g_find_player_ped = (GetPedFn)hit;
+        if (vcs_find_pattern_image(g_base, SIG_DECLARE_MISSION_FLAG, &hit))
+            g_mission_flag_offset = (volatile int32_t *)vcs_resolve_rip32(hit + 15, 6, 2);
+        else
+            vcs_plugin_log(g_files.log_path, "WARNING: mission flag not found, events also during missions");
     }
-    g_find_player_ped = (GetPedFn)hit;
-    if (vcs_find_pattern_image(g_base, SIG_DECLARE_MISSION_FLAG, &hit))
-        g_mission_flag_offset = (volatile int32_t *)vcs_resolve_rip32(hit + 15, 6, 2);
-    else
-        vcs_plugin_log(g_files.log_path, "WARNING: mission flag not found, events also during missions");
 
     if (!vcs_script_init(g_base)) {
         vcs_plugin_log(g_files.log_path, "ERROR: scripting init failed");

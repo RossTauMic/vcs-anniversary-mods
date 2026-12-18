@@ -42,6 +42,13 @@ static volatile uint8_t *g_scaley_flag;  /* ScaleY: 0 -> multiply by g_scaley_k 
 static float g_scaley_k = 1.0f;
 static float g_h_round = 82.0f, g_h_rect = 76.0f;
 
+/* fast_fix2 build: aspect ratio and ScaleY are functions */
+typedef float (__fastcall *FloatFn)(void);
+typedef float (__fastcall *FloatFloatFn)(float);
+static FloatFn g_aspect_fn;
+static FloatFloatFn g_scaley_fn;
+#define HASH_FAST_FIX2 0x4c051b2262126954ULL
+
 typedef void (__fastcall *DrawRectFn)(const float *rect, const uint8_t *rgba);
 static DrawRectFn g_draw_rect;
 
@@ -63,6 +70,7 @@ static const char *SIG_DRAWRECT =
 
 static float scale_y(float v)
 {
+    if (g_scaley_fn) return g_scaley_fn(v);
     return (*g_scaley_flag) ? v : v * g_scaley_k;
 }
 
@@ -70,7 +78,7 @@ static float scale_y(float v)
 static void radar_rect(float *left, float *top, float *unit)
 {
     float W = (float)*g_scr_w, H = (float)*g_scr_h;
-    float aspect = *g_aspect;
+    float aspect = g_aspect_fn ? g_aspect_fn() : *g_aspect;
     if (aspect <= 0.1f) aspect = 4.0f / 3.0f;
     float hu = (*g_round_flag ? g_h_round : g_h_rect) * g_size;
     float hpx = scale_y(H * hu / 480.0f);
@@ -131,6 +139,95 @@ static int patch_byte(uintptr_t addr, uint8_t expect, uint8_t value)
     return vcs_write_bytes(addr, &value, 1);
 }
 
+static int expect(uintptr_t a, const char *bytes, size_t n, const char *what)
+{
+    if (memcmp((const void *)a, bytes, n) == 0) return 1;
+    vcs_plugin_log(g_files.log_path, "ERROR: fast_fix2 %s: unexpected bytes, nothing patched", what);
+    return 0;
+}
+
+static void make_thunk(uintptr_t at, uintptr_t fn)
+{
+    uint8_t code[12];
+    code[0] = 0x48; code[1] = 0xB8; memcpy(code + 2, &fn, 8);
+    code[10] = 0xFF; code[11] = 0xE0;
+    vcs_write_bytes(at, code, sizeof(code));
+}
+
+static int redirect_call(uintptr_t call, uintptr_t to)
+{
+    int32_t rel = (int32_t)(to - (call + 5));
+    return vcs_write_bytes(call + 1, &rel, 4);
+}
+
+/* fast_fix2 (MSVC debug build, hash 0x4c051b2262126954): fixed RVAs */
+static int init_fast_fix2(uintptr_t base)
+{
+    uintptr_t xf = base + 0x659d40, br = base + 0x659e1e, epi = base + 0x65a047;
+    uintptr_t disc = base + 0x7f76df, mask = base + 0x652ced, menu = base + 0x61e17b;
+    uintptr_t clamp = base + 0x655d4e, clip1 = base + 0x64c7be, clip2 = base + 0x64c7da;
+    if (!expect(xf, "\x48\x89\x54\x24\x10\x48\x89\x4C\x24\x08\x55\x57\x48\x81\xEC\x08\x01\x00\x00", 19, "radar transform") ||
+        !expect(br, "\x0F\xB6\x05", 3, "transform branch") ||
+        !expect(epi, "\x48\x8D\xA5\xE8\x00\x00\x00\x5F\x5D\xC3", 10, "transform epilogue") ||
+        !expect(disc, "\xE8", 1, "radar disc") || !expect(mask, "\xE8", 1, "radar mask") ||
+        !expect(menu, "\xE8", 1, "menu blips") || !expect(clamp, "\x76", 1, "blip clamp") ||
+        !expect(clip1, "\xF3\x0F\x10\x1D", 4, "clip plane 1") || !expect(clip2, "\xF3\x0F\x10\x1D", 4, "clip plane 2"))
+        return 0;
+    g_round_flag = (volatile uint8_t *)(base + 0xcb2851);
+    g_scr_w = (volatile int32_t *)(base + 0x2549958);
+    g_scr_h = (volatile int32_t *)(base + 0x254995c);
+    g_aspect_fn = (FloatFn)(base + 0x4572f0);
+    g_scaley_fn = (FloatFloatFn)(base + 0x7cc980);
+    g_h_round = 82.0f; g_h_rect = 76.0f;
+    g_draw_rect = (DrawRectFn)(base + 0x84f140);
+    g_menu_flag = (volatile uint8_t *)(base + 0x19b5f31);
+
+    int ok = 1;
+    /* 1. in-game branch -> radar_xform(out=[rbp+0x100], in=[rbp+0x108]), then epilogue */
+    {
+        uint8_t code[40];
+        int n = 0;
+        uintptr_t fn = (uintptr_t)&radar_xform;
+        static const uint8_t ld[] = { 0x48, 0x8B, 0x8D, 0x00, 0x01, 0x00, 0x00,   /* mov rcx,[rbp+100] */
+                                      0x48, 0x8B, 0x95, 0x08, 0x01, 0x00, 0x00 }; /* mov rdx,[rbp+108] */
+        memcpy(code, ld, sizeof(ld)); n = sizeof(ld);
+        code[n++] = 0x48; code[n++] = 0xB8; memcpy(code + n, &fn, 8); n += 8;
+        code[n++] = 0xFF; code[n++] = 0xD0;
+        code[n++] = 0xE9;
+        { int32_t rel = (int32_t)(epi - (br + n + 4)); memcpy(code + n, &rel, 4); n += 4; }
+        ok &= vcs_write_bytes(br, code, (size_t)n);
+    }
+    /* dead code of the old branch now holds: thunks at +0x30/+0x40, the ratio float at +0x50 */
+    uintptr_t th_disc = br + 0x30, th_menu = br + 0x40, fratio = br + 0x50;
+    make_thunk(th_disc, (uintptr_t)&draw_frame);
+    ok &= redirect_call(disc, th_disc);
+    /* 3. clip planes x<=ratio and x>=-ratio: their c term now reads our float */
+    ok &= vcs_write_bytes(fratio, &g_ratio, 4);
+    {
+        int32_t d1 = (int32_t)(fratio - (clip1 + 8)), d2 = (int32_t)(fratio - (clip2 + 8));
+        ok &= vcs_write_bytes(clip1 + 4, &d1, 4);
+        ok &= vcs_write_bytes(clip2 + 4, &d2, 4);
+    }
+    /* 4. round mask: nop the render call */
+    {
+        static const uint8_t nop5[5] = { 0x0F, 0x1F, 0x44, 0x00, 0x00 };
+        ok &= vcs_write_bytes(mask, nop5, 5);
+    }
+    /* 5. LimitRadarPoint: no clamp to the unit circle */
+    ok &= patch_byte(clamp, 0x76, 0xEB);
+    vcs_plugin_log(g_files.log_path, "minimap %s (fast_fix2): ratio=%.2f size=%.2f border=%d",
+                   ok ? "OK" : "PARTIAL", g_ratio, g_size, g_border);
+
+    if (g_gps && !gps_init_ff2(base)) { g_gps = 0; vcs_plugin_log(g_files.log_path, "gps disabled"); }
+    if (g_gps) {
+        g_draw_blips = (VoidFn)(base + 0x64d500);
+        g_xf_game = (XformFn)xf;
+        make_thunk(th_menu, (uintptr_t)&menu_draw_blips);
+        if (redirect_call(menu, th_menu)) vcs_plugin_log(g_files.log_path, "gps menu map OK");
+    }
+    return 1;
+}
+
 __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
 {
     if (!ctx || ctx->api_version < 3) return 0;
@@ -161,6 +258,8 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
     g_border = vcs_cfg_get_int(g_files.cfg_path, "Minimap", "border", 1, 0, 1);
     g_gps = vcs_cfg_get_int(g_files.cfg_path, "Minimap", "gps", 1, 0, 1);
     g_gps_width = vcs_cfg_get_float(g_files.cfg_path, "Minimap", "gps_width", 1.0f, 0.3f, 4.0f);
+
+    if (ctx->binary_hash == HASH_FAST_FIX2) return init_fast_fix2(base);
 
     /* ---- locate everything first, patch nothing until all is found ---- */
     uintptr_t xf, clip, mask, disc, c1, c4, c2 = 0, c3 = 0, drawrect;

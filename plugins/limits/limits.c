@@ -167,6 +167,76 @@ static int setup_render_lists(uintptr_t base, int entries)
     return 1;
 }
 
+/* ---------------- fast_fix2 (MSVC debug build, hash 0x4c051b2262126954) ----------------
+ * Each pool is built by CPool<T>::CPool(this, size, name) with "mov edx, size": the sizes
+ * are patched before the game creates the pools. The 3 render lists are only addressed
+ * with "lea reg,[rip+list]" (7 / 5 / 6 sites in .text 0x3a3000-0xb1c000). */
+#define HASH_FAST_FIX2 0x4c051b2262126954ULL
+static const uint32_t FF2_POOL_SIZE_IMM[NPOOLS] = {
+    0x64883e, 0x6488a1, 0x648904, 0x648967, 0x6489ca, 0x648a2d, 0x648a90, 0x648af3, 0x648b56, 0x648bb9, 0x648c1c,
+};
+static const int32_t FF2_POOL_ORIG[NPOOLS] = { 100000, 40000, 140, 110, 20000, 1, 1280, 30, 6000, 192, 8600 };
+
+static int ff2_lea_refs(uintptr_t base, uint32_t rva, uintptr_t newarr, int apply)
+{
+    uint8_t *img = (uint8_t *)base;
+    int n = 0;
+    for (size_t i = 0x3a3003; i + 4 < 0xb1c000; i++) {
+        if ((img[i - 3] != 0x48 && img[i - 3] != 0x4C) || img[i - 2] != 0x8D || (img[i - 1] & 0xC7) != 0x05) continue;
+        if (base + i + 4 + *(int32_t *)(img + i) != base + rva) continue;
+        if (apply) {
+            int32_t nd = (int32_t)((intptr_t)newarr - (intptr_t)(base + i + 4));
+            vcs_write_bytes(base + i, &nd, 4);
+        }
+        n++;
+    }
+    return n;
+}
+
+static int init_fast_fix2(uintptr_t base)
+{
+    int did = 0;
+    if (*(void **)(base + 0x19b9360)) {
+        vcs_plugin_log(g_files.log_path, "pools already created when the plugin loaded: pool sizes unchanged");
+    } else {
+        char line[1024]; int len = 0;
+        for (int k = 0; k < NPOOLS; k++) {
+            int v = vcs_cfg_get_int(g_files.cfg_path, "Limits", POOL_NAMES[k], POOL_DEFAULTS[k], 0, 2000000);
+            uintptr_t imm = base + FF2_POOL_SIZE_IMM[k];
+            if (*(uint8_t *)(imm - 1) != 0xBA || *(int32_t *)imm != FF2_POOL_ORIG[k]) {
+                vcs_plugin_log(g_files.log_path, "pool %s: unexpected code, skipped", POOL_NAMES[k]);
+                continue;
+            }
+            if (v <= FF2_POOL_ORIG[k]) continue;
+            int32_t nv = v;
+            if (vcs_write_bytes(imm, &nv, 4)) {
+                did = 1;
+                if (len < (int)sizeof(line) - 64) len += wsprintfA(line + len, " %s %d->%d", POOL_NAMES[k], FF2_POOL_ORIG[k], v);
+            }
+        }
+        line[len] = 0;
+        vcs_plugin_log(g_files.log_path, "pools (fast_fix2):%s", len ? line : " unchanged");
+    }
+    int vis = vcs_cfg_get_int(g_files.cfg_path, "Limits", "VisibleEntityPtrs", 16000, 0, 200000);
+    if (vis > 2000) {
+        static const uint32_t lists[3] = { 0x24fd880, 0x2501700, 0x24f9540 };
+        static const int want[3] = { 7, 5, 6 };
+        int ok = 1;
+        for (int k = 0; k < 3; k++) if (ff2_lea_refs(base, lists[k], 0, 0) != want[k]) ok = 0;
+        size_t bytes = (size_t)vis * 8;
+        uint8_t *mem = ok ? (uint8_t *)vcs_alloc_near(base, base, bytes * 3) : NULL;
+        if (mem && (intptr_t)mem + (intptr_t)bytes * 3 - (intptr_t)base < INT32_MAX) {
+            memset(mem, 0, bytes * 3);
+            for (int k = 0; k < 3; k++) ff2_lea_refs(base, lists[k], (uintptr_t)(mem + bytes * k), 1);
+            vcs_plugin_log(g_files.log_path, "render lists: 3 x 2000 -> 3 x %d (fast_fix2)", vis);
+            did = 1;
+        } else {
+            vcs_plugin_log(g_files.log_path, "render lists: not patched (fast_fix2)");
+        }
+    }
+    return did;
+}
+
 __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
 {
     uintptr_t base = ctx->base;
@@ -190,6 +260,8 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
             "VisibleEntityPtrs=16000\r\n";
         vcs_cfg_write_file(g_files.cfg_path, def, sizeof(def) - 1);
     }
+
+    if (ctx->binary_hash == HASH_FAST_FIX2) return init_fast_fix2(base);
 
     int did = 0;
     uintptr_t init;

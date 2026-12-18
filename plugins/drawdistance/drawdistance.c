@@ -69,6 +69,57 @@ static int patch_spawn_distance(uintptr_t base, float mul)
     return 1;
 }
 
+/* ---- fast_fix2 (MSVC debug build, hash 0x4c051b2262126954): fixed RVAs ---- */
+#define HASH_FAST_FIX2 0x4c051b2262126954ULL
+
+/* CCamera::Process: movss xmm0,[rcx+0F8h] ; movss [rax+0FCh],xmm0 (GenerationDistMultiplier)
+   -> stub stores xmm0*spawn, then returns to the LOD computation unchanged */
+static int ff2_spawn_distance(uintptr_t base, float mul)
+{
+    uintptr_t hit = base + 0x5c7042, back = hit + 16;
+    static const uint8_t expect[16] = { 0xF3, 0x0F, 0x10, 0x81, 0xF8, 0, 0, 0, 0xF3, 0x0F, 0x11, 0x80, 0xFC, 0, 0, 0 };
+    if (memcmp((void *)hit, expect, 16)) { vcs_plugin_log(g_files.log_path, "spawn distance: unexpected bytes"); return 0; }
+    unsigned char *st = (unsigned char *)VirtualAlloc(NULL, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+    if (!st) return 0;
+    unsigned char *c = st;
+    memcpy(c, expect, 8); c += 8;                              /* movss xmm0,[rcx+0F8h] */
+    *c++ = 0xF3; *c++ = 0x0F; *c++ = 0x59; *c++ = 0x05;        /* mulss xmm0,[rip+d] */
+    { int32_t d = (int32_t)((st + 64) - (c + 4)); memcpy(c, &d, 4); c += 4; }
+    memcpy(c, expect + 8, 8); c += 8;                          /* movss [rax+0FCh],xmm0 */
+    *c++ = 0xFF; *c++ = 0x25; *c++ = 0; *c++ = 0; *c++ = 0; *c++ = 0;
+    memcpy(c, &back, 8); c += 8;
+    memcpy(st + 64, &mul, 4);
+    FlushInstructionCache(GetCurrentProcess(), st, 128);
+    unsigned char jmp[16];
+    jmp[0] = 0xFF; jmp[1] = 0x25; jmp[2] = jmp[3] = jmp[4] = jmp[5] = 0;
+    uintptr_t to = (uintptr_t)st;
+    memcpy(jmp + 6, &to, 8);
+    jmp[14] = jmp[15] = 0x90;
+    if (!vcs_write_bytes(hit, jmp, sizeof(jmp))) return 0;
+    vcs_plugin_log(g_files.log_path, "spawn distance x%.2f patched (fast_fix2)", mul);
+    return 1;
+}
+
+/* renderer: every "300.0 * TheCamera.LODDistMultiplier" reads our constant instead */
+static void ff2_detail_distance(uintptr_t base, float detail)
+{
+    static const uint32_t sites[] = { 0x6df575, 0x81e4bf, 0x81e51b, 0x81e57c, 0x81e5d8, 0x8209a3,
+                                      0x8209ff, 0x820a60, 0x820abc, 0x820ea0, 0x8218b2 };
+    uintptr_t c300 = base + 0xb3bfbc;
+    if (*(float *)c300 != 300.0f) { vcs_plugin_log(g_files.log_path, "detail distance: constant differs"); return; }
+    float *mine = (float *)vcs_alloc_near(base + sites[0], base, 0x1000);
+    if (!mine) return;
+    *mine = 300.0f * detail;
+    int n = 0;
+    for (size_t i = 0; i < sizeof(sites) / sizeof(sites[0]); i++) {
+        uintptr_t at = base + sites[i];
+        if (at + 4 + *(int32_t *)at != c300) continue;
+        int32_t rel = (int32_t)((intptr_t)mine - (intptr_t)(at + 4));
+        if (vcs_write_bytes(at, &rel, 4)) n++;
+    }
+    vcs_plugin_log(g_files.log_path, "detail distance x%.2f: %d/11 renderer sites patched (fast_fix2)", detail, n);
+}
+
 static DWORD WINAPI worker(LPVOID arg)
 {
     (void)arg;
@@ -137,18 +188,17 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
     }
     g_scale = vcs_cfg_get_float(g_files.cfg_path, "DrawDistance", "scale", 2.5f, 0.5f, 6.0f);
     g_spawn = vcs_cfg_get_float(g_files.cfg_path, "DrawDistance", "spawn", 1.6f, 0.5f, 4.0f);
-    if (g_spawn != 1.0f) patch_spawn_distance(ctx->base, g_spawn);
-    {
-        float detail = vcs_cfg_get_float(g_files.cfg_path, "DrawDistance", "detail", 2.0f, 1.0f, 4.0f);
-        if (detail != 1.0f) patch_detail_distance(ctx->base, detail);
-    }
+    float detail = vcs_cfg_get_float(g_files.cfg_path, "DrawDistance", "detail", 2.0f, 1.0f, 4.0f);
+    int ff2 = ctx->binary_hash == HASH_FAST_FIX2;
+    if (g_spawn != 1.0f) { if (ff2) ff2_spawn_distance(ctx->base, g_spawn); else patch_spawn_distance(ctx->base, g_spawn); }
+    if (detail != 1.0f) { if (ff2) ff2_detail_distance(ctx->base, detail); else patch_detail_distance(ctx->base, detail); }
 
     uintptr_t hit = 0;
-    if (!vcs_find_pattern_image(ctx->base, "F3 0F 11 47 28 48 8B CF F3 0F 11 05 ?? ?? ?? ??", &hit)) {
+    if (ff2) g_lod = (volatile float *)(ctx->base + 0xcbafc8);
+    else if (!vcs_find_pattern_image(ctx->base, "F3 0F 11 47 28 48 8B CF F3 0F 11 05 ?? ?? ?? ??", &hit)) {
         vcs_plugin_log(g_files.log_path, "ERROR: lod scale signature not found");
         return 0;
-    }
-    g_lod = (volatile float *)vcs_resolve_rip32(hit + 8, 8, 4);
+    } else g_lod = (volatile float *)vcs_resolve_rip32(hit + 8, 8, 4);
     if (!vcs_memory_readable((uintptr_t)g_lod, 4)) {
         vcs_plugin_log(g_files.log_path, "ERROR: lod scale address invalid");
         return 0;

@@ -18,6 +18,8 @@
 
 static VCSPluginFiles g_files;
 static uintptr_t g_base;
+static int g_ff2; /* fast_fix2 (debug build): fixed RVAs instead of signatures */
+#define HASH_FAST_FIX2 0x4c051b2262126954ULL
 
 typedef struct DensityChannel {
     const char *name;
@@ -44,15 +46,16 @@ static int near_equal(float a, float b) { return fabsf(a - b) < 0.0005f; }
  */
 static void ped_variety(int models, int swap_frames)
 {
-    struct { const char *what, *sig; int off, size; uint32_t expect, value; } p[] = {
-        { "init loop count",   "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 2, 1, 8, (uint32_t)models },
-        { "init loaded count", "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 16, 4, 8, (uint32_t)models },
-        { "init swap timer",   "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 6, 4, 300, (uint32_t)swap_frames },
-        { "swap check 1",      "83 3D ?? ?? ?? ?? 08 0F 8D ?? ?? ?? ?? F3 0F 10 35", 6, 1, 8, (uint32_t)models },
-        { "swap check 2",      "83 3D ?? ?? ?? ?? 08 75 15 48 63 C3", 6, 1, 8, (uint32_t)models },
-        { "swap check 3",      "8B 05 ?? ?? ?? ?? 83 F8 08 0F 85", 8, 1, 8, (uint32_t)models },
-        { "swap timer",        "FF C0 89 05 ?? ?? ?? ?? B8 2C 01 00 00 89 05", 9, 4, 300, (uint32_t)swap_frames },
-        { "streaming init",    "89 2D ?? ?? ?? ?? C7 05 ?? ?? ?? ?? 08 00 00 00", 12, 4, 8, (uint32_t)models },
+    /* rva: fast_fix2 address of the immediate (the signature is used on the release build) */
+    struct { const char *what, *sig; int off, size; uint32_t expect, value; uintptr_t rva; } p[] = {
+        { "init loop count",   "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 2, 1, 8, (uint32_t)models, 0x67a4a5 },
+        { "init loaded count", "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 16, 4, 8, (uint32_t)models, 0x67a533 },
+        { "init swap timer",   "83 FB 08 7C A0 B8 2C 01 00 00 C7 05 ?? ?? ?? ?? 08 00 00 00", 6, 4, 300, (uint32_t)swap_frames, 0x67a53d },
+        { "swap check 1",      "83 3D ?? ?? ?? ?? 08 0F 8D ?? ?? ?? ?? F3 0F 10 35", 6, 1, 8, (uint32_t)models, 0x67a61e },
+        { "swap check 2",      "83 3D ?? ?? ?? ?? 08 75 15 48 63 C3", 6, 1, 8, (uint32_t)models, 0x67a64d },
+        { "swap check 3",      "8B 05 ?? ?? ?? ?? 83 F8 08 0F 85", 8, 1, 8, (uint32_t)models, 0x67a711 },
+        { "swap timer",        "FF C0 89 05 ?? ?? ?? ?? B8 2C 01 00 00 89 05", 9, 4, 300, (uint32_t)swap_frames, 0x67a7a1 },
+        { "streaming init",    "89 2D ?? ?? ?? ?? C7 05 ?? ?? ?? ?? 08 00 00 00", 12, 4, 8, (uint32_t)models, 0x6734bf },
     };
     const int n = (int)(sizeof(p) / sizeof(p[0]));
     uintptr_t addr[16];
@@ -60,7 +63,8 @@ static void ped_variety(int models, int swap_frames)
     for (int i = 0; i < n; i++) {
         uintptr_t hit = 0;
         uint32_t cur = 0;
-        if (!vcs_find_pattern_image(g_base, p[i].sig, &hit)) {
+        if (g_ff2) hit = g_base + p[i].rva - (uintptr_t)p[i].off;
+        else if (!vcs_find_pattern_image(g_base, p[i].sig, &hit)) {
             vcs_plugin_log(g_files.log_path, "ped variety: '%s' not found, nothing patched", p[i].what);
             return;
         }
@@ -89,6 +93,17 @@ static void ped_variety(int models, int swap_frames)
 static void raise_caps(int ped_max, int car_max)
 {
     uintptr_t hit = 0;
+    if (g_ff2) {
+        int32_t *cap = (int32_t *)(g_base + 0xcb22c4), *alt = (int32_t *)(g_base + 0xcb22c8);
+        int32_t *ccap = (int32_t *)(g_base + 0xc9f578);
+        vcs_plugin_log(g_files.log_path, "ped cap %d (alt %d) -> %d, car cap %d -> %d", *cap, *alt, ped_max, *ccap, car_max);
+        if (*cap != 25 || *alt != 40 || *ccap != 16) {
+            vcs_plugin_log(g_files.log_path, "caps: unexpected values, unchanged");
+            return;
+        }
+        *cap = ped_max; *alt = ped_max; *ccap = car_max;
+        return;
+    }
     if (vcs_find_pattern_image(g_base, "8B 3D ?? ?? ?? ?? 0F 45 3D ?? ?? ?? ??", &hit)) {
         int32_t *cap = (int32_t *)vcs_resolve_rip32(hit, 6, 2);
         int32_t *alt = (int32_t *)vcs_resolve_rip32(hit + 6, 7, 3);
@@ -193,8 +208,10 @@ __declspec(dllexport) int VCSPLUGIN_Init(const VCSPLUGIN_Context *ctx)
                    (unsigned long long)(rt->start_new_addr - g_base),
                    (unsigned long long)(rt->scm_block_addr - g_base));
 
+    g_ff2 = ctx->binary_hash == HASH_FAST_FIX2;
     for (int i = 0; i < 2; i++) {
-        g_ch[i].global = vcs_opcode_float_global(g_base, g_ch[i].opcode);
+        if (g_ff2) g_ch[i].global = (float *)(g_base + (i == 0 ? 0xcb22c0 : 0xc9f574));
+        else g_ch[i].global = vcs_opcode_float_global(g_base, g_ch[i].opcode);
         if (!g_ch[i].global) {
             vcs_plugin_log(g_files.log_path, "ERROR: handler of opcode 0x%04x not found", g_ch[i].opcode);
             return 0;

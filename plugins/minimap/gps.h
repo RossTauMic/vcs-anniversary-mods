@@ -351,6 +351,8 @@ static const char *SIG_FINDPLAYERPED =
 static const char *SIG_DRAWANYRECT =
     "48 8B C4 53 48 83 EC 70 48 8B 9C 24 C0 00 00 00 F3 0F 10 A4 24 B8 00 00 00 F3 0F 10 AC 24 B0 00 00 00";
 
+static int gps_start(uintptr_t base);
+
 static int gps_init(uintptr_t base)
 {
     uintptr_t hit;
@@ -380,7 +382,34 @@ static int gps_init(uintptr_t base)
     g_r_oy = (volatile float *)vcs_resolve_rip32(hit + 0x59, 9, 5);
     if (!vcs_find_pattern_image(base, SIG_DRAWANYRECT, &hit)) { vcs_plugin_log(g_files.log_path, "gps: DrawAnyRect not found"); return 0; }
     g_draw_any_rect = (DrawAnyRectFn)hit;
+    return gps_start(base);
+}
 
+/* fast_fix2 (debug build): fixed RVAs, found by hand */
+static int gps_init_ff2(uintptr_t base)
+{
+    g_paths = (uint8_t *)(base + 0x17ae6b0);
+    g_target_marker = (volatile int32_t *)(base + 0xcacb30);
+    g_traces = (uint8_t *)(base + 0x19b95f0);
+    g_ped_pool = (uint8_t ***)(base + 0x19b9358);
+    g_car_pool = (uint8_t ***)(base + 0x19b9360);
+    g_obj_pool = (uint8_t ***)(base + 0x19b9378);
+    g_find_player_ped = (FindPlayerPedFn)(base + 0x641670);
+    g_r_range = (volatile float *)(base + 0x19b93c0);
+    g_r_cos = (volatile float *)(base + 0x19b93c4);
+    g_r_sin = (volatile float *)(base + 0x19b93c8);
+    g_r_ox = (volatile float *)(base + 0x19ba6e8);
+    g_r_oy = (volatile float *)(base + 0x19ba6ec);
+    g_draw_any_rect = (DrawAnyRectFn)(base + 0x84e770);
+    /* sanity: FindPlayerPed starts with push rbp; push rdi */
+    if (memcmp((void *)g_find_player_ped, "\x40\x55\x57", 3)) {
+        vcs_plugin_log(g_files.log_path, "gps: FindPlayerPed layout differs"); return 0;
+    }
+    return gps_start(base);
+}
+
+static int gps_start(uintptr_t base)
+{
     g_cap = (int)(PATHS_CONNECTIONS / 20);
     g_dist = (float *)VirtualAlloc(NULL, (size_t)g_cap * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     g_prev = (int32_t *)VirtualAlloc(NULL, (size_t)g_cap * 4, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
