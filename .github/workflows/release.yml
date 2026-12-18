@@ -1,0 +1,39 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build plugins (MSVC x64)
+        shell: cmd
+        run: build_msvc.bat
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}"
+          $dir = "vcs-anniversary-mods-$v"
+          New-Item -ItemType Directory "$dir\plugins", "$dir\tools" | Out-Null
+          Copy-Item build\*.dll "$dir\plugins\"
+          Copy-Item tools\* "$dir\tools\"
+          Copy-Item README.md, LICENSE "$dir\"
+          Compress-Archive -Path "$dir\*" -DestinationPath "$dir.zip"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vcs-anniversary-mods-${{ github.ref_name }}.zip
+          generate_release_notes: true
+          body: |
+            Plugins for GTA Vice City Stories 20th Anniversary Edition (needs gtavcs20-plugin-loader).
+            Unzip, copy `plugins\*.dll` into `<game>\plugins\`, and for lodlights run `python tools\make_lodlights.py` from the game folder.
+            See the README for details. / Voir le README pour les details (FR plus bas).
