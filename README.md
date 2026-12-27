@@ -14,6 +14,8 @@ DISCLAIMER : I am not a developer, just an enthusiast of the GTA universe...so I
 | **drawdistance** | Model draw distance beyond the menu maximum, ped/car spawn distance, non-LOD detail distance. |
 | **density** | More peds / cars, higher caps, more ped models loaded at once (more variety). |
 | **events** | Random street events: crazy drivers, police chases, street fights, road rage. |
+| **modmenu** | In-game mod menu (**F8**, menu text in French): health/god mode/wanted level, 110 vehicles to spawn, weapons, time, weather, slow motion, teleport to the map marker. Also fixes a game crash (vehicle stuck in an invalid gear). *fast_fix2 only.* |
+| **mousefix** | Mouse aiming fix: same speed vertically and horizontally (the game is 1.6x faster vertically), walk backwards and sideways while aiming, camera no longer zoomed in on the character while aiming. *fast_fix2 only.* |
 
 Tools (`tools/`):
 
@@ -52,6 +54,22 @@ It reads `TIMECYC.DAT` and `TIMECYCPSP.DAT` from the first folder and writes the
 - `drawdistance.cfg`: `scale`, `spawn`, `detail`
 - `density.cfg`: `ped`, `car`, `ped_max`, `car_max`, `ped_models`, `ped_swap_frames`
 - `events.cfg`: `interval_min/max`, `distance`, weight of each event
+- `modmenu.cfg`: `toggle_key` (Windows virtual-key code, `0x77` = F8)
+- `mousefix.cfg`: `aim_horizontal`, `aim_vertical`, `on_foot`, `on_foot_vertical`, `same_menu_sensitivity`, `move_while_aiming`, `aim_fov` (56 = same as walking, 40 = original), `aim_fov_zoomed`, `aim_distance` (extra camera distance, 0 = original)
+
+### Mod menu keys
+
+| Key | Action |
+|---|---|
+| F8 | Open / close |
+| Up / Down, or Num 8 / Num 2 | Move |
+| Left / Right, or Num 4 / Num 6 | Change a value |
+| Right, or Num 5 | Select |
+| Left, Backspace or Num 0 | Back |
+
+### Mouse camera does not turn on foot?
+
+Check that the game is not set to "classic controls" in Options: in that mode the mouse does not turn the on-foot camera.
 
 ## Build
 
@@ -60,6 +78,8 @@ Visual Studio 2022 (x64 C compiler): run `build_msvc.bat`; DLLs go to `build\`.
 ## Notes
 
 - Supported game builds: the original release build and **fast_fix2** (the debug build, also supported by SkyGfx). On fast_fix2 the plugins use fixed addresses and check the bytes they patch first; on the release build every patch is found with byte signatures. On another build a feature disables itself (see its `.log`) instead of patching the wrong place.
+- **modmenu** and **mousefix** support **fast_fix2 only**. On another build they write an error in their `.log` and change nothing.
+- **mousefix** does not change movement in first-person aiming modes (sniper rifle, rocket launcher).
 - `limits`: saves made with more vehicles/peds than the original limits may not load once the plugin is removed.
 - Known port quirk (not caused by these mods): the save/load menu may look broken; clicking around the middle of the screen still works.
 
@@ -80,7 +100,17 @@ Plugins et outils pour **GTA Vice City Stories – 20th Anniversary Edition** (p
 - **drawdistance** : distance d'affichage, d'apparition et des objets détaillés.
 - **density** : plus de piétons et de voitures, plus de variété.
 - **events** : événements aléatoires dans la rue.
+- **modmenu** : mod menu en jeu (**F8**) : santé, mode dieu, recherche, 110 véhicules, armes, heure, météo, ralenti, téléportation au marqueur. Corrige aussi un plantage du jeu (véhicule bloqué dans un rapport de vitesse impossible). *fast_fix2 uniquement.*
+- **mousefix** : correction de la visée à la souris : même vitesse en vertical et en horizontal (le jeu est 1,6 fois plus rapide en vertical), déplacement en arrière et sur les côtés en visant, caméra qui ne zoome plus sur le personnage en visant. *fast_fix2 uniquement.*
 
 Installation : installe le plugin loader, copie les DLL de `bin\` dans `<jeu>\plugins\`, et pour **lodlights** lance `python tools\make_lodlights.py` depuis le dossier du jeu. Chaque plugin crée son fichier `.cfg` commenté au premier lancement. Fais une sauvegarde du dossier du jeu avant d'installer.
+
+Touches du mod menu : **F8** ouvrir/fermer, **↑ ↓** (ou Num 8 / Num 2) se déplacer, **← →** (ou Num 4 / Num 6) changer une valeur, **→** ou Num 5 valider, **←**, Retour arrière ou Num 0 revenir. La touche d'ouverture se change dans `modmenu.cfg`.
+
+Réglages de visée dans `mousefix.cfg` : `aim_fov` (56 = comme à pied, 40 = jeu d'origine), `aim_distance` (recul de la caméra), `move_while_aiming`, `aim_vertical`, `on_foot_vertical`.
+
+Si la souris ne tourne plus la caméra à pied, vérifie que le jeu n'est pas en « Commandes classiques » dans les options.
+
+**modmenu** et **mousefix** ne marchent que sur **fast_fix2** ; sur une autre version, ils ne modifient rien.
 
 Versions du jeu prises en charge : la version release d'origine et **fast_fix2** (celle que demande SkyGfx). Sur une autre version, chaque fonction se désactive d'elle-même (voir son fichier `.log`) au lieu de patcher au mauvais endroit.
